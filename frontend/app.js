@@ -546,36 +546,47 @@ function updateDocumentsList() {
     .join("");
 }
 
+// Each question has a verified answer and source passage in evals/dataset.jsonl.
+const demoQuestions = {
+  "Sample Master Service Agreement.pdf": "How much notice is needed to terminate the master service agreement when no task order is outstanding?",
+  "CommercialLeaseAgreement.pdf": "When does a late charge kick in for unpaid rent under the commercial lease?",
+  "small_business_handbook.pdf": "Under the small business handbook, how quickly do employees accrue paid sick leave?",
+  "HVAC-maintenance.pdf": "When should annual boiler maintenance be done, and by whom?",
+  "restaurant_sop.pdf": "What does FIFO mean for inventory in the restaurant SOP?"
+};
+
 function enableChat() {
   elements.queryInput.disabled = false;
   elements.sendButton.disabled = false;
 
-  // Replace welcome message with example questions
-  const welcomeMessage =
-    elements.chatMessages.querySelector(".welcome-message");
-  if (welcomeMessage) {
-    welcomeMessage.innerHTML = `
-            <h2>Ready to answer your questions!</h2>
-            <p style="margin-bottom: 1rem;">Try asking about your operational documents:</p>
-            <div style="text-align: left; max-width: 560px; margin: 0 auto;">
-                <p style="margin: 0.5rem 0; color: var(--text-2); font-size: 0.95rem;">
-                    💬 "Which vendor contracts renew this quarter?"
-                </p>
-                <p style="margin: 0.5rem 0; color: var(--text-2); font-size: 0.95rem;">
-                    💬 "How is overtime calculated?"
-                </p>
-                <p style="margin: 0.5rem 0; color: var(--text-2); font-size: 0.95rem;">
-                    💬 "What does the refund policy say?"
-                </p>
-                <p style="margin: 0.5rem 0; color: var(--text-2); font-size: 0.95rem;">
-                    💬 "Where are OSHA procedures documented?"
-                </p>
-                <p style="margin: 0.5rem 0; color: var(--text-2); font-size: 0.95rem;">
-                    💬 "What knowledge should be documented from long-time employees?"
-                </p>
-            </div>
-        `;
-  }
+  const welcome = elements.chatMessages.querySelector(".welcome-message");
+  if (!welcome) return;
+
+  const available = new Set(
+    state.documents
+      .filter((doc) => doc.session_id === "global" && doc.status === "ready")
+      .map((doc) => doc.filename)
+  );
+  const questions = Object.entries(demoQuestions)
+    .filter(([filename]) => available.has(filename))
+    .map(([, question]) => question);
+
+  welcome.innerHTML = "<h2>Ready to answer your questions!</h2>";
+  if (!questions.length) return;
+
+  welcome.insertAdjacentHTML("beforeend", `
+    <p class="welcome-sub">Try a question about the sample documents.</p>
+    ${questions.map((question) =>
+      `<button type="button" class="demo-question">${question}</button>`
+    ).join("")}
+  `);
+  welcome.onclick = (event) => {
+    const button = event.target.closest(".demo-question");
+    if (!button) return;
+    elements.queryInput.value = button.textContent;
+    elements.queryInput.dispatchEvent(new Event("input"));
+    elements.queryInput.focus();
+  };
 }
 
 function clearConversation() {
@@ -585,8 +596,11 @@ function clearConversation() {
   // Clear conversation history
   state.conversationHistory = [];
 
-  // Clear chat UI
-  elements.chatMessages.innerHTML = "";
+  // Offer the same verified examples at the start of the next conversation.
+  elements.chatMessages.innerHTML = '<div class="welcome-message"></div>';
+  if (state.documents.some((doc) => doc.status === "ready")) {
+    enableChat();
+  }
 
   // Hide new conversation button
   elements.newConversationButton.classList.add("hidden");

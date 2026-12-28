@@ -439,6 +439,24 @@ body {
     color: var(--text-2);
 }
 
+.demo-question {
+    display: block;
+    margin-top: 0.5rem;
+    padding: 0.35rem 0;
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 0.95rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.demo-question:hover,
+.demo-question:focus-visible {
+    text-decoration: underline;
+}
+
 .arch-highlights {
     display: flex;
     flex-wrap: wrap;
