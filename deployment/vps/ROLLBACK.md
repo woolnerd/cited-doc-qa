@@ -224,3 +224,56 @@ returns a 429 from the demo limiter; that is expected.
 After the new setup has run cleanly for a while, the old eta container (`eta-rag-demo`, plus an
 older `eta-rag-demo-old`) and `/root/eta-rag-demo` can be removed. Removing them makes Option 1
 impossible, so update this doc when that happens.
+
+## Restoring shared documents on 2026-12-28 at 12:55 UTC
+
+Both sites returned HTTP 500 on document listing while /health passed.
+The n8n stack had been retired. Its PostgreSQL container was absent, so
+the app could no longer resolve postgres on n8n-test_default. The original
+n8n-test_pgdata volume survived. Keep this database running independently
+of the n8n application. Never remove the volume during cleanup.
+
+Before startup, the offline volume was archived and compared against disk.
+The VPS backups are in /root/backups/rag-postgres-20261228T125500Z/
+(pgdata.tar and docker-compose.yaml). The archive covers the entire shared
+cluster. Restoring it would lose writes after startup across all databases.
+Keep it private. Normal rollback does not use the archive.
+
+To repeat the recovery on the VPS, first confirm the existing volume is
+present, contains PG_VERSION 16 and has no other running writer.
+
+```bash
+cd /root/n8n-test
+docker volume inspect n8n-test_pgdata
+docker ps --filter volume=n8n-test_pgdata
+docker compose up -d --no-deps --pull never postgres
+docker exec n8n-postgres pg_isready -U rag_user -d rag_db
+```
+
+Only PostgreSQL was started. No host port was published. Verify both
+sites from a fresh session. At recovery there were nine ready global
+documents and 551 embedded chunks. A question about the WSC manual
+returned five sources.
+
+```bash
+for host in rag eta; do
+  curl -fsS "https://$host.getfreetime.ai/api/documents?session_id=session_smoke_$(date +%s)" |
+    jq -e '[.documents[] | select(.session_id=="global" and .status=="ready")] | length == 9'
+done
+```
+
+To undo the startup, run the commands below only if an outage for every
+client of this cluster is acceptable. Both sites will again fail to list
+documents. This rollback applies while the same Compose service owns the
+volume. Revisit it before moving the database or adding other clients.
+
+```bash
+cd /root/n8n-test
+docker compose stop postgres
+docker compose rm -f postgres
+docker ps -a --filter name=n8n-postgres
+```
+
+PostgreSQL warned that rag_db recorded collation version 2.41 while the
+server provides 2.36. Schedule a review of affected indexes before refreshing
+the recorded version. No indexes or collation settings changed during recovery.
