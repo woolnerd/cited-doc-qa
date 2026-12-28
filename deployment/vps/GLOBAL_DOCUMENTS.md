@@ -20,10 +20,10 @@ ssh root@your-vps-ip
 **Connect to PostgreSQL:**
 ```bash
 # If using Docker:
-docker exec -it rag-demo-postgres-1 psql -U rag_user -d rag_chatbot
+docker exec -it rag-postgres psql -U rag_user -d rag_db
 
 # If using local PostgreSQL:
-psql -U rag_user -d rag_chatbot
+psql -U rag_user -d rag_db
 ```
 
 **Make document global:**

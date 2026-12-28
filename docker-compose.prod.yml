@@ -5,6 +5,7 @@ services:
     ports:
       - "8001:8000"
     environment:
+      - POSTGRES_HOST=rag-postgres
       - ENVIRONMENT=production
       - LOG_LEVEL=WARNING
     env_file:
@@ -22,7 +23,6 @@ services:
     restart: always
     networks:
       - rag-network
-      - n8n-test_default
     # Resource limits
     deploy:
       resources:
@@ -45,6 +45,5 @@ services:
 
 networks:
   rag-network:
-    driver: bridge
-  n8n-test_default:
+    name: production-rag-system_rag-network
     external: true

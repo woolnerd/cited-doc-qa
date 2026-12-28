@@ -1,131 +1,62 @@
-# VPS PostgreSQL Migration - Deployment Checklist
+# RAG production deployment
 
-## Current Status
+Run from /root/production-rag-system. See [database recovery](ROLLBACK.md)
+before changing a live volume. Never initialize over an existing installation.
 
-✅ **Completed:**
-- VPS database setup (pgvector, rag_db, migrations)
-- PostgreSQL infrastructure code (DatabaseService)
-- Search services migrated (vector, full-text, hybrid)
-- Query API updated to use PostgreSQL
-- Environment templates created (.env.vps.example)
+### 1. Provision a new VPS only
 
-⚠️ **Remaining:**
-- Document upload/management services (still use Supabase)
-- docker-compose.prod.yml network configuration
-- VPS .env.production file update
-- Deployment and testing
-
-## Deployment Steps
-
-### 1. Update .env.production on VPS
-
-SSH into VPS and update the .env.production file:
+Create .env.production from .env.vps.example with the restricted rag_user
+credentials. Generate a separate administrator password once on the server.
+Keep both files mode 600 and outside version control.
 
 ```bash
-ssh root@getfreetime.ai
-cd ~/production-rag-system
-nano .env.production
+set -eu
+umask 077
+test ! -e .env.postgres
+printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env.postgres
+docker network create production-rag-system_rag-network
+docker volume create cited-doc-qa-pg16
+docker compose -f docker-compose.db.yml up -d --wait --wait-timeout 90
+docker exec -it rag-postgres psql -U postgres
 ```
 
-Add these PostgreSQL settings:
+Inside psql, use the same restricted password as .env.production.
+
+```sql
+CREATE ROLE rag_user LOGIN;
+\password rag_user
+CREATE DATABASE rag_db OWNER rag_user;
+\connect rag_db
+CREATE EXTENSION vector;
+\q
+```
+
+Restore a verified logical dump with pg_restore as postgres, or apply the
+numbered migrations as rag_user for a fresh install and load shared documents.
+Verify the embedding model and dimensions against the stored vectors.
+
+### 2. Routine deployment
+
+Merge through a PR. The workflow waits for the separate database project,
+then deploys the app. To start both from an existing provisioned checkout:
 
 ```bash
-# PostgreSQL Database (n8n postgres container)
-POSTGRES_HOST=postgres
-POSTGRES_PORT=5432
-POSTGRES_DB=rag_db
-POSTGRES_USER=rag_user
-POSTGRES_PASSWORD=<password_from_setup_script>
+docker compose -f docker-compose.db.yml up -d --wait --wait-timeout 90
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 120
 ```
 
-Verify all required keys are present:
-```bash
-grep -E "^(POSTGRES_PASSWORD|GOOGLE_API_KEY|COHERE_API_KEY|OPENROUTER_API_KEY)=" .env.production
-```
+### 3. Verify Deployment
 
-### 2. Update docker-compose.prod.yml
-
-The application needs to join n8n's Docker network to access the postgres container.
-
-Current docker-compose.prod.yml needs this addition:
-
-```yaml
-networks:
-  n8n-test_default:
-    external: true
-
-services:
-  app:
-    # ... existing config ...
-    networks:
-      - n8n-test_default
-    environment:
-      # Add PostgreSQL vars
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: rag_db
-      POSTGRES_USER: rag_user
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      # Keep existing vars (Google, Cohere, OpenRouter keys)
-```
-
-### 3. Deploy Updated Code
-
-Pull the latest code from the vps-postgres-migration branch:
+A healthy HTTP server can still have a broken database connection. Check
+that a fresh session can list the shared documents and request a cited answer.
 
 ```bash
-cd ~/production-rag-system
-git fetch origin
-git checkout vps-postgres-migration
-git pull
+curl -fsS 'http://localhost:8001/api/documents?session_id=session_smoke_check' |
+  jq -e 'any(.documents[]; .session_id == "global" and .status == "ready")'
+curl -fsS http://localhost:8001/api/query -H 'Content-Type: application/json' \
+  -d '{"session_id":"session_smoke_check","query":"What does the WSC manual cover?","top_k":5}' |
+  jq -e '.sources | length > 0'
 ```
-
-### 4. Deploy with Docker Compose
-
-```bash
-docker-compose -f docker-compose.prod.yml down
-docker-compose -f docker-compose.prod.yml up -d --build
-```
-
-### 5. Verify Deployment
-
-Check logs:
-```bash
-docker-compose -f docker-compose.prod.yml logs -f app
-```
-
-Look for:
-- ✅ "PostgreSQL connection pool initialized"
-- ✅ "Application startup complete"
-- ❌ "Failed to connect to PostgreSQL" (if this appears, check connection)
-
-Test health endpoint:
-```bash
-curl http://localhost:8001/health
-```
-
-### 6. Test Search Functionality
-
-Test a query:
-```bash
-curl -X POST http://localhost:8001/api/query \
-  -H "Content-Type: application/json" \
-  -d '{
-    "query": "test query",
-    "top_k": 5
-  }'
-```
-
-Expected behavior:
-- Search should complete successfully
-- Logs should show PostgreSQL function calls
-- Response time should be faster than Supabase (50-200ms vs 600-2000ms)
-
-### 7. Test Document Upload
-
-**Note:** Document upload still uses Supabase in current code. This will be migrated in a future update.
-
-For now, document upload will continue using Supabase, but searches will use PostgreSQL.
 
 ## Troubleshooting
 
@@ -135,16 +66,16 @@ For now, document upload will continue using Supabase, but searches will use Pos
 
 **Fix:**
 1. Check password in .env.production matches the one used in database setup
-2. Verify database was created: `docker exec n8n-test_postgres_1 psql -U rag_user -d rag_db -c "SELECT 1;"`
+2. Verify database was created: `docker exec rag-postgres psql -U rag_user -d rag_db -c "SELECT 1;"`
 
 ### Network Connection Issues
 
-**Error:** "could not translate host name 'postgres'"
+**Error:** "could not translate host name 'rag-postgres'"
 
 **Fix:**
 1. Verify docker-compose.prod.yml includes the network configuration
-2. Check n8n network exists: `docker network ls | grep n8n-test_default`
-3. Restart containers: `docker-compose -f docker-compose.prod.yml down && docker-compose -f docker-compose.prod.yml up -d`
+2. Check both containers with `docker network inspect production-rag-system_rag-network`
+3. Restart containers: `docker compose -f docker-compose.prod.yml up -d --wait`
 
 ### Search Returns No Results
 
@@ -153,51 +84,7 @@ For now, document upload will continue using Supabase, but searches will use Pos
 2. Check if documents/chunks exist in database
 3. Test search function directly:
    ```bash
-   docker exec n8n-test_postgres_1 psql -U rag_user -d rag_db -c "SELECT COUNT(*) FROM chunks;"
+   docker exec rag-postgres psql -U rag_user -d rag_db -c "SELECT COUNT(*) FROM chunks;"
    ```
 
-## Performance Comparison
-
-**Before (Supabase):**
-- Vector search: 600-2000ms (highly variable)
-- Frequent timeouts
-- Connection issues
-
-**After (VPS PostgreSQL):**
-- Vector search: 50-200ms (consistent)
-- No timeouts
-- Reliable local connection
-
-## Next Phase: Document Services Migration
-
-After search is working on VPS, the next phase will migrate:
-1. Document upload (INSERT into documents/chunks tables)
-2. Document list/delete operations
-3. Complete removal of Supabase dependency
-
-This will be done in a separate PR to keep changes manageable and testable.
-
-## Rollback Plan
-
-If issues occur:
-
-1. Switch back to main branch:
-   ```bash
-   git checkout main
-   git pull
-   ```
-
-2. Redeploy:
-   ```bash
-   docker-compose -f docker-compose.prod.yml down
-   docker-compose -f docker-compose.prod.yml up -d --build
-   ```
-
-3. Verify Supabase connection is working
-
-## Notes
-
-- The current code gracefully falls back if PostgreSQL is unavailable
-- Supabase is still used for document upload/management
-- Both Supabase and PostgreSQL credentials can coexist in .env.production
-- The migration is designed to be incremental and reversible
+See [the rollback guide](ROLLBACK.md) for recovery commands.

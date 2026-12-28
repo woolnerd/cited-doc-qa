@@ -76,3 +76,4 @@ sample_documents/real_docs/
 
 # Hypothesis example database
 .hypothesis/
+.env.postgres
