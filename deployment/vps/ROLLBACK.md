@@ -3,7 +3,9 @@
 How to undo the 2026-10-29 cutover, how to roll back a bad deploy of this app, and how to undo
 later env changes.
 
-## Current Setup (after 2026-10-29 cutover)
+See [dedicated database recovery](#dedicated-rag-database-2026-12-28-133250-utc) for the December migration.
+
+## Current setup
 
 | Piece | Value |
 |---|---|
@@ -14,7 +16,7 @@ later env changes.
 | Image | `ghcr.io/woolnerd/cited-doc-qa:latest` (also tagged `main-<sha>`) |
 | Env | `/root/production-rag-system/.env.production` |
 | GCS key | `/root/secrets/rag-demo-gcs-viewer.json` → `/run/secrets/rag-demo-gcs-viewer.json` (read-only) |
-| Database | Postgres `rag_db` in container `n8n-postgres`, shared with the old eta container |
+| Database | Postgres `rag_db` in dedicated container `rag-postgres` |
 | Old eta app | Container `eta-rag-demo` on port 8002, **stopped**, `restart=no` |
 
 Backups taken during the cutover (on the VPS):
@@ -161,12 +163,12 @@ non-session full-text functions, which the app doesn't call and 010 didn't touch
 checkout of this repo on your laptop:
 
 ```bash
-ssh root@<vps> 'docker exec -i n8n-postgres psql -v ON_ERROR_STOP=1 --single-transaction -U rag_user -d rag_db' \
+ssh root@<vps> 'docker exec -i rag-postgres psql -v ON_ERROR_STOP=1 --single-transaction -U rag_user -d rag_db' \
   < migrations/006_optimize_fulltext_search.sql
-ssh root@<vps> "docker exec n8n-postgres psql -U rag_user -d rag_db -c 'DROP FUNCTION IF EXISTS fulltext_or_query(text);'"
+ssh root@<vps> "docker exec rag-postgres psql -U rag_user -d rag_db -c 'DROP FUNCTION IF EXISTS fulltext_or_query(text);'"
 
 # Verify: expect no rows, then "f"
-ssh root@<vps> "docker exec n8n-postgres psql -U rag_user -d rag_db -tAc \
+ssh root@<vps> "docker exec rag-postgres psql -U rag_user -d rag_db -tAc \
   \"SELECT proname FROM pg_proc WHERE proname='fulltext_or_query'; \
     SELECT position('fulltext_or_query' in pg_get_functiondef('search_chunks_fulltext_by_session'::regproc)) > 0;\""
 ```
@@ -189,13 +191,13 @@ requires 010. No data changes and no app restart. Apply it the same way as 010, 
 backup first:
 
 ```bash
-ssh root@<vps> 'docker exec n8n-postgres pg_dump -U rag_user -d rag_db --schema-only \
+ssh root@<vps> 'docker exec rag-postgres pg_dump -U rag_user -d rag_db --schema-only \
   > /root/backups/rag_db-schema-$(date -u +%Y%m%dT%H%M%SZ)-pre-011.sql'
-ssh root@<vps> 'docker exec -i n8n-postgres psql -v ON_ERROR_STOP=1 --single-transaction -U rag_user -d rag_db' \
+ssh root@<vps> 'docker exec -i rag-postgres psql -v ON_ERROR_STOP=1 --single-transaction -U rag_user -d rag_db' \
   < migrations/011_fulltext_tiebreak.sql
 
 # Verify: expect "t"
-ssh root@<vps> "docker exec n8n-postgres psql -U rag_user -d rag_db -tAc \
+ssh root@<vps> "docker exec rag-postgres psql -U rag_user -d rag_db -tAc \
   \"SELECT position('c.chunk_index, c.id' in pg_get_functiondef('search_chunks_fulltext_by_session'::regproc)) > 0;\""
 ```
 
@@ -224,3 +226,92 @@ returns a 429 from the demo limiter; that is expected.
 After the new setup has run cleanly for a while, the old eta container (`eta-rag-demo`, plus an
 older `eta-rag-demo-old`) and `/root/eta-rag-demo` can be removed. Removing them makes Option 1
 impossible, so update this doc when that happens.
+
+## Dedicated RAG database, 2026-12-28 13:32:50 UTC
+
+The app now connects to rag-postgres on production-rag-system_rag-network.
+The cited-doc-qa-db Compose project owns the database service. Its external
+volume cited-doc-qa-pg16 survives app rollbacks and requires explicit provisioning.
+Keep .env.postgres (administrator) and .env.production (restricted rag_user)
+private and separate. The database publishes no host port.
+
+The retired n8n stack previously hosted rag_db. The old cluster recorded
+collation 2.41 for rag_db but supplied 2.36. A logical restore into PostgreSQL
+16.16 on Bookworm rebuilt the indexes under 2.36. We preserved the restricted
+login and copied only rag_db. During the app pause we synced new usage events
+and compared binary exports of all three tables ordered by id. All matched.
+pg_amcheck passed. The first startup probe rolled back after 12 seconds.
+Allow at least 90 seconds for cold starts. The old n8n-postgres container is
+stopped with restart policy unless-stopped (formerly always). Keep its
+n8n-test_pgdata volume and n8n-test_default network for emergency recovery.
+
+Private VPS directory /root/backups/rag-cutover-20261228T132903Z/ contains
+the previous .env.production, docker-compose.prod.yml, deploy.yml and
+old-restart-policy.json. final.dump is the quiesced source backup, after.dump
+is a post-cutover snapshot, and app-new.yml and docker-compose.db.yml are
+the deployed definitions. The earlier offline archive of the entire shared
+cluster is /root/backups/rag-postgres-20261228T125500Z/pgdata.tar.
+Do not restore the entire shared cluster to recover just this application.
+
+### Verify on the VPS
+
+```bash
+cd /root/production-rag-system
+docker compose -f docker-compose.db.yml ps
+docker exec rag-postgres psql -U rag_user -d rag_db -c "SELECT datcollversion, pg_database_collation_actual_version(oid) FROM pg_database WHERE datname=current_database()"
+docker exec rag-postgres psql -U rag_user -d rag_db -c 'SELECT count(DISTINCT document_id), count(embedding), min(vector_dims(embedding)) FROM chunks'
+for host in rag eta; do
+  curl -fsS "https://$host.getfreetime.ai/api/documents?session_id=session_smoke_$(date +%s)" |
+    jq -e '[.documents[] | select(.session_id=="global" and .status=="ready")] | length==9'
+done
+```
+
+At cutover both versions were 2.36, with nine shared documents, 551 chunks
+and 3072 dimensions. Ask about the WSC manual and check citations. Keep the
+existing embedding settings.
+
+### Emergency database rollback
+
+For an app-only rollback keep the new database and change only the app image.
+The old rag_db became stale on the first new write. To preserve writes,
+pause deployments, stop the app and restore a fresh logical dump to a **new**
+database on the old cluster. This requires a readable new database, the
+original role password, compatible extensions, the old network and container,
+and the saved Compose file. Reassess before changing any of these. If the
+source cannot be read, determine the recovery point before using a snapshot.
+Do not start both app versions. Run as root in Bash.
+
+```bash
+set -euo pipefail
+umask 077
+cd /root/production-rag-system
+b=/root/backups/rag-cutover-20261228T132903Z
+r="$b/rollback-$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir "$r"
+cp -p .env.production docker-compose.prod.yml "$r/"
+docker start n8n-postgres
+docker exec n8n-postgres pg_isready -U n8n -d postgres
+docker stop -t 90 rag-chatbot-prod
+docker exec rag-postgres pg_dump -U postgres -Fc rag_db > "$r/current.dump"
+db=rag_recovery_$(date -u +%Y%m%d%H%M%S)
+docker exec n8n-postgres createdb -U n8n -O rag_user "$db"
+docker exec -i n8n-postgres pg_restore -U n8n -d "$db" --single-transaction < "$r/current.dump"
+docker exec n8n-postgres psql -U rag_user -d "$db" -c 'SELECT count(*) FROM chunks'
+sed "s/^POSTGRES_DB=.*/POSTGRES_DB=$db/" "$b/.env.production" > .env.production
+grep -qx "POSTGRES_DB=$db" .env.production
+docker update --restart=always n8n-postgres
+docker compose -p production-rag-system --project-directory "$PWD" -f "$b/docker-compose.prod.yml" up -d --force-recreate --wait --wait-timeout 120 app
+```
+
+Repeat the public smoke tests before reopening deployments. The next normal
+deployment forces rag-postgres, so reconcile the Compose host and any writes
+first. If rollback fails before accepting writes on the old cluster, resume
+the dedicated database with the following commands in the same shell.
+
+```bash
+cp -p "$r/.env.production" .env.production
+docker compose -f docker-compose.db.yml up -d --wait --wait-timeout 90
+docker compose -f docker-compose.prod.yml up -d --force-recreate --wait --wait-timeout 120 app
+docker update --restart=unless-stopped n8n-postgres
+docker stop -t 90 n8n-postgres
+```

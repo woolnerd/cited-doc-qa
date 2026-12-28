@@ -95,6 +95,8 @@ jobs:
             echo "🔎 Checking Docker Compose v2..."
             docker compose version
 
+            docker compose -f docker-compose.db.yml up -d --wait --wait-timeout 90
+
             echo "🐳 Pulling latest Docker image..."
             docker compose -f docker-compose.prod.yml pull
 
@@ -137,6 +139,10 @@ jobs:
             echo "❌ Health endpoint not responding"
             exit 1
           fi
+
+          # /health can pass even when the shared database is unreachable.
+          curl -fsS "${DEPLOYMENT_URL}/api/documents?session_id=session_deploy_${GITHUB_RUN_ID}" |
+            jq -e 'any(.documents[]; .session_id == "global" and .status == "ready")' >/dev/null
 
           # Test API docs
           if curl -f ${DEPLOYMENT_URL}/docs > /dev/null 2>&1; then

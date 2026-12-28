@@ -1,0 +1,28 @@
+# Separate project so app rollback and --remove-orphans cannot remove Postgres.
+name: cited-doc-qa-db
+services:
+  rag-postgres:
+    image: pgvector/pgvector:pg16-bookworm@sha256:074426f828739ebf16d1f67451d784117337662be1b699f255346cfbfbb7f281
+    container_name: rag-postgres
+    restart: unless-stopped
+    env_file:
+      - .env.postgres
+    volumes:
+      - rag-data:/var/lib/postgresql/data
+    networks:
+      - rag-network
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  rag-data:
+    name: cited-doc-qa-pg16
+    external: true
+
+networks:
+  rag-network:
+    name: production-rag-system_rag-network
+    external: true
