@@ -91,6 +91,28 @@ curl -f http://localhost:8001/health
 
 The next push to `main` redeploys `latest`, so revert the bad commit on `main` (via PR) before then.
 
+### Sample questions release on 2026-12-28 at 13:39 UTC
+
+Both sites received a local image built from the running production image
+with only frontend/app.js and frontend/styles.css replaced. The previous
+files, image-id and docker-compose.prod.yml are in the private VPS directory
+/root/backups/rag-questions-20261228T133838Z/. No database changes are needed.
+The next ordinary deploy replaces this local release. Until the frontend
+change reaches main, another deployment could restore the old questions.
+
+To revert this UI release before any later app deployment, run on the VPS:
+
+```bash
+cd /root/production-rag-system
+IMAGE_TAG=pre-questions-20261228 docker compose -f docker-compose.prod.yml up -d --no-deps --pull never --wait --wait-timeout 120 app
+curl -fsS http://localhost:8001/app.js | grep 'Which vendor contracts renew'
+```
+
+To reapply, substitute demo-questions-20261228 for the tag and check for
+demoQuestions instead. Refresh both sites and verify the document list.
+This procedure expires when the local tags are removed or a newer release
+changes the app. After that, revert just the frontend change through a PR.
+
 ## Option 3: Restore the Previous Env
 
 Only needed if a config change on 8001 is the problem. The pre-cutover env used Gemini embeddings,
